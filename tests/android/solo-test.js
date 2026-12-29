@@ -415,6 +415,14 @@ async function offlineFailure(p) {
 // page loads again.
 async function selfHeal(p) {
   const wrote = await storedMarker(p, true);
+  // Back on Teams' own page first: for a page that fails to load, newer engines report the
+  // last page that did load - the repair reloads that one.
+  await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
+  for (let i = 0; i < 20; i++) {
+    await sleep(1000);
+    if (!/wd-ci-store/.test(String(await p.eval('location.href', 3000)))) break;
+  }
+  await sleep(3000);
   sh('adb logcat -c');
   let failing = true;
   await p.send('Fetch.enable', { patterns: [{ urlPattern: 'https://teams.microsoft.com/*', requestStage: 'Request' }] });
@@ -463,6 +471,8 @@ async function selfHeal(p) {
   const kept = await storedMarker(p, false);
   check('Teams\' stored data (IndexedDB, local storage) is still there after the repair - its sign-in isn\'t wiped',
     /idb:kept ls:kept/.test(wrote) && /idb:kept ls:kept/.test(kept), 'before: ' + wrote + ' / after: ' + kept);
+  await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
+  await sleep(4000);
 }
 
 async function siblingLink(p) {
