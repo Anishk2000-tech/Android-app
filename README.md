@@ -28,6 +28,7 @@ WorkDeck is a small Android app (≈160 KB) that runs **Microsoft Teams** and **
   * a completed sign-in is written to storage at once (not up to 30 s later).
 * **The activity log now tells why a sign-in page appeared** (hold **Reload** in the **Aa** panel to share it): each *sign-in page shown* line says what was left of the Microsoft sign-in - *kept signed in* (then the request came from Microsoft or the company's rules, such as "sign in again every N hours", which no app can or should get around), *a browser session only*, or *no Microsoft session cookie* - how long after the last sign-in it came, and whether the network was down. Reloads the app does by itself are noted too. Cookie names only, never their values.
 * Tip: when Microsoft asks **"Stay signed in?"**, tap **Yes** - that is Microsoft's own switch for staying signed in on this phone.
+* **1.0.4 is signed with a new key** (the old one was lost; it was never in this public repository). Android installs it only after the old app is removed: uninstall 1.0.0-1.0.3 first, then install 1.0.4 and sign in once. Later updates install over 1.0.4 as usual.
 
 **1.0.3 (Teams):**
 * **Bluetooth calls: the other person heard the voice breaking up.** On phones the browser engine switches the headset to its call profile right as it opens the microphone; Android records from the headset only if that link is already up when the microphone starts - otherwise it can record the phone's own microphone (in a pocket, on the table) while the sound plays in the headset. Now:
