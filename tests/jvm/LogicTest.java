@@ -2,6 +2,7 @@ import com.workdeck.app.Site;
 import com.workdeck.app.call.CallManager;
 import com.workdeck.app.call.RoutePolicy;
 import com.workdeck.app.notify.CallHeuristics;
+import com.workdeck.app.web.SignInState;
 import com.workdeck.app.web.UrlRouter;
 
 /**
@@ -170,6 +171,26 @@ public final class LogicTest {
         check(!UrlRouter.isReadReceipt("POST", "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/x/messages"),
                 "sending a message is not a read receipt");
         check(!UrlRouter.isReadReceipt("PUT", "https://example.com/consumptionhorizon"), "another site's request is its own business");
+
+        // What Microsoft's sign-in cookies say (names only), for the activity log.
+        {
+            String kept = SignInState.describe("buid=1; ESTSAUTHPERSISTENT=abc; ESTSAUTH=def; fpc=2");
+            check(kept.contains("kept signed in") && kept.contains("4 cookies"), "Stay signed in chosen: " + kept);
+            check(!kept.contains("abc") && !kept.contains("def"), "cookie values never show up: " + kept);
+            String session = SignInState.describe("ESTSAUTH=x; esctx=y");
+            check(session.contains("browser session only") && session.contains("2 cookies"), "a browser session: " + session);
+            String none = SignInState.describe("buid=1; fpc=2; x-ms-gateway-slice=estsfd");
+            check(none.contains("no Microsoft session cookie"), "no session left: " + none);
+            check(SignInState.describe(null).contains("no Microsoft sign-in cookies"), "no cookies at all");
+            check(SignInState.describe("  ").contains("no Microsoft sign-in cookies"), "an empty cookie header");
+            check(!SignInState.describe("ESTSAUTHLIGHT=1").contains("browser session"), "ESTSAUTHLIGHT is not the session cookie");
+            eq(SignInState.ago(45000), "45 s", "seconds");
+            eq(SignInState.ago(25 * 60000L), "25 min", "minutes");
+            eq(SignInState.ago(3 * 3600000L + 20 * 60000L), "3 h 20 min", "hours and minutes");
+            eq(SignInState.ago(24 * 3600000L), "24 h", "a day in hours");
+            eq(SignInState.ago(52 * 3600000L), "2 days 4 h", "days and hours");
+            eq(SignInState.ago(-5), "0 s", "never negative");
+        }
 
         // Sign-out addresses, and whose sign-out it is.
         {

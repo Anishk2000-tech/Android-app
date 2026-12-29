@@ -334,10 +334,87 @@ async function links(key, p) {
   check(`${app.name}: back closes the link and returns to ${app.teams ? 'Teams' : 'Outlook'}`, !/Close this tab/.test(t));
 }
 
-// Teams' page failing with net::ERR_FAILED (seen right after a fresh sign-in): the app
-// reloads, then clears the site's service worker / stored files and loads again, and only
-// then shows its own error screen with Retry - which works once the page loads again.
+// Teams' stored data (IndexedDB, local storage) - where Microsoft's sign-in library keeps
+// its keys and Teams its session - on a stand-in page at Teams' address: write a marker,
+// or read it back.
+const STORE_PAGE = 'https://teams.microsoft.com/wd-ci-store';
+async function storedMarker(p, write) {
+  await p.send('Fetch.enable', { patterns: [{ urlPattern: STORE_PAGE + '*', requestStage: 'Request' }] });
+  p.on('Fetch.requestPaused', (e) => p.send('Fetch.fulfillRequest', { requestId: e.requestId, responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+    body: Buffer.from('<!doctype html><title>Stand-in Teams</title><body>stand-in Teams page</body>').toString('base64') }));
+  await p.send('Page.navigate', { url: STORE_PAGE });
+  let loaded = false;
+  for (let i = 0; i < 15 && !loaded; i++) {
+    await sleep(1000);
+    loaded = /wd-ci-store\|complete/.test(String(await p.eval('location.href + "|" + document.readyState', 4000)));
+  }
+  const r = !loaded ? 'stand-in page not loaded' : await p.eval(`new Promise((res) => {
+      const req = indexedDB.open('wdci', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('s');
+      req.onerror = () => res('idb error ' + req.error);
+      req.onsuccess = () => {
+        const tx = req.result.transaction('s', 'readwrite'), st = tx.objectStore('s');
+        ${write ? "st.put('kept', 'marker'); localStorage.setItem('wdci', 'kept');" : ''}
+        const g = st.get('marker');
+        tx.oncomplete = () => res('idb:' + g.result + ' ls:' + localStorage.getItem('wdci'));
+        tx.onerror = () => res('idb transaction error');
+      };
+    })`, 10000);
+  await p.send('Fetch.disable');
+  return typeof r === 'string' ? r : JSON.stringify(r);
+}
+
+// net::ERR_FAILED while the phone has no network - what Doze, battery saver or no signal
+// do to an app in the background (through Teams' service worker the failure is the generic
+// ERR_FAILED): nothing is repaired or removed, and the page is loaded again by itself once
+// the network is back. (Before 1.0.4 this went through the repair steps below - which also
+// deleted Teams' stored data - and turned its service worker off for good.)
+async function offlineFailure(p) {
+  sh('adb logcat -c');
+  const radios = (on) => {
+    sh(`adb shell cmd connectivity airplane-mode ${on ? 'disable' : 'enable'}`);
+    sh(`adb shell svc wifi ${on ? 'enable' : 'disable'}`);
+    sh(`adb shell svc data ${on ? 'enable' : 'disable'}`);
+  };
+  radios(false);
+  await sleep(6000);
+  let failing = true;
+  await p.send('Fetch.enable', { patterns: [{ urlPattern: 'https://teams.microsoft.com/*', requestStage: 'Request' }] });
+  p.on('Fetch.requestPaused', (e) => {
+    if (failing && e.resourceType === 'Document') p.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'Failed' });
+    else p.send('Fetch.continueRequest', { requestId: e.requestId });
+  });
+  await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
+  const events = () => sh('adb logcat -d -s WorkDeck/Events').split('\n').filter((l) => /WorkDeck\/Events/.test(l))
+    .map((l) => l.replace(/^.*WorkDeck\/Events: /, ''));
+  const noted = await waitFor(() => events().some((l) => /while the phone had no network/.test(l)), 25000);
+  await sleep(8000); // time for any (wrong) repair step to show up
+  const tabLog = sh('adb logcat -d -s WorkDeck/Tab');
+  const ev = events();
+  check('Teams page fails (net::ERR_FAILED) while the phone has no network: nothing is repaired or removed',
+    noted && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tabLog) && !/service workers off/.test(tabLog)
+      && !ev.some((l) => /\(attempt \d\)/.test(l)),
+    ev.slice(-4).join(' | ') + ' || network: ' + sh('adb shell dumpsys connectivity').split('\n').filter((l) => /Active default network/.test(l)).join(' '));
+  failing = false;
+  sh('adb logcat -c');
+  radios(true);
+  const back = await waitFor(() => /page (started|finished) https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 90000);
+  check('...and Teams is loaded again by itself once the network is back', back,
+    sh('adb logcat -d -s WorkDeck/Tab').split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-6).join(' / '));
+  await p.send('Fetch.disable');
+  // The network fully back (the next steps load Teams' page for real).
+  await waitFor(() => /page finished https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 30000);
+  await sleep(4000);
+}
+
+// Teams' page failing with net::ERR_FAILED (seen right after a fresh sign-in) with the
+// network working: the app reloads, then removes the site's service worker (and its
+// caches - nothing else: the site's stored data and cookies, i.e. its sign-in, stay) and
+// loads again, and only then shows its own error screen with Retry - which works once the
+// page loads again.
 async function selfHeal(p) {
+  const wrote = await storedMarker(p, true);
   sh('adb logcat -c');
   let failing = true;
   await p.send('Fetch.enable', { patterns: [{ urlPattern: 'https://teams.microsoft.com/*', requestStage: 'Request' }] });
@@ -351,14 +428,14 @@ async function selfHeal(p) {
   await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
   const healed = await waitFor(() => /removed https:\/\/teams\.microsoft\.com's service worker/.test(sh('adb logcat -d -s WorkDeck/Tab')), 20000);
   const log = sh('adb logcat -d -s WorkDeck/Tab');
-  check('Teams page fails (net::ERR_FAILED): the app reloads, then clears Teams\' service worker and stored files by itself',
+  check('Teams page fails (net::ERR_FAILED): the app reloads, then removes Teams\' service worker by itself',
     /ERR_FAILED loading https:\/\/teams\.microsoft\.com\/v2\/ \(attempt 1\)/.test(log) && healed,
     log.split('\n').filter((l) => /attempt|removed|page (started|finished|check)|error page/.test(l))
       .map((l) => l.replace(/^.*WorkDeck\/Tab: /, '')).slice(0, 14).join(' | ')
       + ' || page: ' + JSON.stringify(await p.eval('location.href + " / " + document.title', 4000))
       + ' || test: ' + documents.join(', '));
   const swOff = await waitFor(() => /service workers off for this site/.test(sh('adb logcat -d -s WorkDeck/Tab')), 20000);
-  check('failing again: the app turns Teams\' service worker off and loads Teams again', swOff);
+  check('failing again: the app turns Teams\' service worker off (for a day) and loads Teams again', swOff);
   const sw = sh('adb logcat -d -s WorkDeck/SwShim').split('\n').filter((l) => /replaced/.test(l));
   console.log('  NOTE: Teams\' service worker replaced by the remover ' + sw.length + ' time(s)');
   await waitFor(() => /Can.t load this page/.test(texts('omcTeams-erroring')), 25000);
@@ -381,6 +458,11 @@ async function selfHeal(p) {
     + sh('adb logcat -d -s WorkDeck/Tab').split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-8).join(' / ')
     + ' || page: ' + JSON.stringify(await p.eval('location.href + " / " + document.title + " / " + document.readyState', 4000))
     + ' || test: ' + documents.slice(0, before).length + ' failed before Retry; after: ' + (documents.slice(before).join(', ') || 'none')));
+  // Through all of it, Teams' stored data stayed (before 1.0.4 the repair deleted its
+  // IndexedDB - with Microsoft's sign-in library's keys in it).
+  const kept = await storedMarker(p, false);
+  check('Teams\' stored data (IndexedDB, local storage) is still there after the repair - its sign-in isn\'t wiped',
+    /idb:kept ls:kept/.test(wrote) && /idb:kept ls:kept/.test(kept), 'before: ' + wrote + ' / after: ' + kept);
 }
 
 async function siblingLink(p) {
@@ -482,6 +564,7 @@ async function signOut(key, p) {
     await calls('omcTeams', p);
     await messagesAndReceipts('omcTeams', p);
     await links('omcTeams', p);
+    await offlineFailure(p);
     await selfHeal(p);
     await siblingLink(p);
     p.close();

@@ -305,6 +305,8 @@ public final class TabManager {
 
     /** Reloads every tab (e.g. after the network comes back) that is showing an error. */
     public void retryFailed() {
+        // Without a usable network the page would only fail again.
+        if (!com.workdeck.app.Net.usable(mApp, false)) return;
         for (BrowserTab t : mTabs.values()) {
             if (t.isCreated() && t.error() != null) t.reload();
         }
@@ -313,10 +315,15 @@ public final class TabManager {
     /** Long-running SPA tabs slowly bloat; refresh them while nobody is looking. */
     public void autoRefreshIfStale(boolean uiVisible) {
         if (uiVisible || !Prefs.get(mApp).autoRefresh() || CallManager.get(mApp).inCall()) return;
+        // Only with working internet (in the background Doze / battery saver often cut it):
+        // a reload without it fails, and the page would sit on an error until the next try.
+        if (!com.workdeck.app.Net.usable(mApp, true)) return;
         long now = SystemClock.elapsedRealtime();
         for (BrowserTab t : mTabs.values()) {
             if (t.isCreated() && t.loadedAt() > 0 && now - t.loadedAt() > AUTO_REFRESH_AFTER_MS) {
                 Log.i(TAG, "auto-refreshing " + t.key);
+                com.workdeck.app.EventLog.add(mApp, t.key + ": loaded again by the app (open "
+                        + (AUTO_REFRESH_AFTER_MS / 3600000) + " h without a reload, nobody looking)");
                 t.reload();
             }
         }

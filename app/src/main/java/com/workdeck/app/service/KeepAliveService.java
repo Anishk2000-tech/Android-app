@@ -350,14 +350,30 @@ public final class KeepAliveService extends Service implements BrowserTab.Listen
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             mNetCallback = new ConnectivityManager.NetworkCallback() {
+                private boolean mValidated;
+
                 @Override
                 public void onAvailable(Network network) {
-                    mMain.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            TabManager.get(KeepAliveService.this).retryFailed();
-                        }
-                    }, 2500);
+                    retrySoon();
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, android.net.NetworkCapabilities nc) {
+                    // The network reaches the internet now (it may join "without internet").
+                    boolean v = nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    if (v && !mValidated) retrySoon();
+                    mValidated = v;
+                }
+
+                @Override
+                public void onBlockedStatusChanged(Network network, boolean blocked) {
+                    // Doze / battery saver / Data Saver let the app back onto the network.
+                    if (!blocked) retrySoon();
+                }
+
+                private void retrySoon() {
+                    mMain.removeCallbacks(mRetryFailed);
+                    mMain.postDelayed(mRetryFailed, 2500);
                 }
             };
             cm.registerDefaultNetworkCallback(mNetCallback);
@@ -365,6 +381,13 @@ public final class KeepAliveService extends Service implements BrowserTab.Listen
             Log.w(TAG, "network callback failed", t);
         }
     }
+
+    private final Runnable mRetryFailed = new Runnable() {
+        @Override
+        public void run() {
+            TabManager.get(KeepAliveService.this).retryFailed();
+        }
+    };
 
     private final Runnable mWatchdog = new Runnable() {
         @Override

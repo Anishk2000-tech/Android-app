@@ -311,6 +311,7 @@ public final class BrowserTab {
             mScript.remove();
             mScript = null;
         }
+        mScriptSwOff = serviceWorkerOff();
         mScript = WebViewSupport.addDocumentStartScript(mWebView, buildScript(),
                 UrlRouter.injectionOriginRules());
         mDocStartSupported = mScript != null;
@@ -777,6 +778,7 @@ public final class BrowserTab {
      */
     private int mHealAttempts;
     private long mHealWindowStart;
+    private long mOfflineLoggedAt = -1L << 40;
     private long mErrorReportedAt;
     /** When the page was last loaded again (a recovery step, Reload or Retry). */
     private long mLoadAgainAt;
@@ -885,28 +887,40 @@ public final class BrowserTab {
                 });
     }
 
-    /** Service workers turned off for this tab's site (its worker kept breaking the page). */
-    private boolean serviceWorkerOff() {
-        return web == null && mPrefs.raw().getBoolean("sw_off_" + key, false);
-    }
+    /** How long service workers stay off for a site whose worker kept breaking its page. */
+    static final long SW_OFF_MS = 24L * 60 * 60 * 1000;
 
     /**
-     * Removes the site's service worker, caches and stored files (cookies, i.e. the sign-in,
-     * stay). The engine's storage API leaves service workers and their caches alone, so the
-     * worker is replaced at its next update (which loading the page triggers) by one that
-     * deletes its caches and unregisters itself.
+     * Service workers turned off for this tab's site (its worker kept breaking the page) -
+     * for a day, then the site gets its worker back. (Before 1.0.4 / 1.4.3 this was for good,
+     * under another setting, which is no longer read.)
      */
-    private void clearSiteStorage(String url) {
+    private boolean serviceWorkerOff() {
+        return web == null && mPrefs.raw().getLong("sw_off_until_" + key, 0) > System.currentTimeMillis();
+    }
+
+    /** The service-worker setting the page's script was built with. */
+    private boolean mScriptSwOff;
+
+    /**
+     * Removes the site's service worker and its caches - nothing else. The site's stored
+     * data (IndexedDB, local storage) and cookies stay: Teams and Outlook keep their sign-in
+     * there (Microsoft's sign-in library keeps its keys in IndexedDB), and clearing them is
+     * a sign-out. (Before 1.0.4 / 1.4.3 this also deleted the site's IndexedDB.) The
+     * engine's storage API leaves service workers alone, so the worker is replaced at its
+     * next update (which loading the page triggers) by one that deletes its own caches and
+     * unregisters itself.
+     */
+    private void removeServiceWorker(String url) {
         try {
             android.net.Uri u = android.net.Uri.parse(url);
             String origin = u.getScheme() + "://" + u.getHost();
             SwShim.removeOnce(account.profile, UrlRouter.host(url));
-            android.webkit.WebStorage ws = WebViewSupport.webStorage(account.profile);
-            if (ws != null) ws.deleteOrigin(origin);
-            Log.w(TAG, key + ": removed " + origin + "'s service worker and stored files; loading again");
-            com.workdeck.app.EventLog.add(mApp, key + ": removed " + origin + "'s service worker and stored files");
+            Log.w(TAG, key + ": removed " + origin + "'s service worker and its caches; loading again");
+            com.workdeck.app.EventLog.add(mApp, key + ": removed " + origin
+                    + "'s service worker and its caches (the sign-in and the site's stored data stay)");
         } catch (Throwable t) {
-            Log.w(TAG, "could not clear the site's storage", t);
+            Log.w(TAG, "could not remove the site's service worker", t);
         }
     }
 
@@ -958,6 +972,20 @@ public final class BrowserTab {
         // Network trouble (offline, no DNS, timeouts, certificates) is shown as it is and
         // retried when the network is back - clearing the site's data wouldn't help.
         if (CONNECTIVITY_ERROR.matcher(desc).find()) return false;
+        // No usable internet right now (Doze / battery saver in the background, no signal,
+        // Wi-Fi without internet): through the site's service worker that fails as the
+        // generic net::ERR_FAILED too. Not the site's fault - nothing is repaired or removed;
+        // the page is loaded again when the network is back.
+        String noNet = com.workdeck.app.Net.problem(mApp, !com.workdeck.app.UiState.isLookingAt(key));
+        if (noNet != null) {
+            long t = SystemClock.elapsedRealtime();
+            if (t - mOfflineLoggedAt > 10L * 60 * 1000) {
+                mOfflineLoggedAt = t;
+                com.workdeck.app.EventLog.add(mApp, key + ": " + desc + " loading " + shortUrl(url) + " while the phone had "
+                        + noNet + " - nothing changed; loading it again when the network is back");
+            }
+            return false;
+        }
         long now = SystemClock.elapsedRealtime();
         if (now - mHealWindowStart > 120000) {
             mHealWindowStart = now;
@@ -967,25 +995,26 @@ public final class BrowserTab {
         Log.w(TAG, key + ": " + desc + " loading " + url + " (attempt " + mHealAttempts + ")");
         com.workdeck.app.EventLog.add(mApp, key + ": " + desc + " loading " + shortUrl(url) + " (attempt " + mHealAttempts + ")");
         final String target = url;
-        // 1: load again. 2: remove the site's service worker and stored files, load again
+        // 1: load again. 2: remove the site's service worker (and its caches), load again
         // (that load may still go through the old worker, it triggers its removal). 3: load
-        // again. 4: still failing: service workers off for this site here (notifications
+        // again. 4: still failing: service workers off for this site for a day (notifications
         // don't need them in WorkDeck), load again. Then WorkDeck's error screen (Retry).
+        // The site's stored data and cookies - its sign-in - are never touched.
         if (mHealAttempts == 1 || mHealAttempts == 3) {
             loadAgainSoon(target);
             return true;
         }
         if (mHealAttempts == 2) {
-            clearSiteStorage(url);
+            removeServiceWorker(url);
             loadAgainSoon(target);
             return true;
         }
         if (mHealAttempts == 4 && !serviceWorkerOff()) {
-            mPrefs.raw().edit().putBoolean("sw_off_" + key, true).apply();
-            SwShim.keepOff(mApp, account.profile, UrlRouter.host(url));
-            Log.w(TAG, key + ": service workers off for this site; loading again");
-            com.workdeck.app.EventLog.add(mApp, key + ": service workers off for this site; loading again");
-            clearSiteStorage(url);
+            mPrefs.raw().edit().putLong("sw_off_until_" + key, System.currentTimeMillis() + SW_OFF_MS).apply();
+            SwShim.keepOff(mApp, account.profile, UrlRouter.host(url), SW_OFF_MS);
+            Log.w(TAG, key + ": service workers off for this site for a day; loading again");
+            com.workdeck.app.EventLog.add(mApp, key + ": service workers off for this site for a day; loading again");
+            removeServiceWorker(url);
             registerScript();
             loadAgainSoon(target);
             return true;
@@ -1393,6 +1422,8 @@ public final class BrowserTab {
                 if (UrlRouter.siteFor(url) == site) mLastSiteUrl = url;
                 if (!UrlRouter.isHttp(url) || UrlRouter.siteFor(url) == site) Log.i(TAG, key + ": page started " + url);
                 scheduleErrorCheck(view, url, 6000); // in case no "finished" comes
+                // Service workers were off for a day and may be used again (from the next load).
+                if (mDocStartSupported && serviceWorkerOff() != mScriptSwOff) registerScript();
             }
             CallManager.get(mApp).resetPageMic(key);
             Notifier.get(mApp).resetUnreadBaseline(key);
@@ -1420,9 +1451,17 @@ public final class BrowserTab {
                     leaveSignedOutPage(view);
                 } else if (UrlRouter.isLogin(url) && !shortUrl(url).equals(mLoginLogged)) {
                     // The sign-in page in the site's own tab: the sign-in ended (or never was).
+                    // Noted with what's left of the Microsoft sign-in (cookie names only), the
+                    // network, and when the last sign-in was: that tells Microsoft's or the
+                    // company's rules (e.g. sign in again every N hours) from a lost session.
                     mLoginLogged = shortUrl(url);
+                    long signedInAt = mPrefs.raw().getLong("signed_in_at_" + key, 0);
+                    String noNet = com.workdeck.app.Net.problem(mApp, false);
                     com.workdeck.app.EventLog.add(mApp, key + ": sign-in page shown: " + mLoginLogged + " ("
-                            + touchText(since(com.workdeck.app.UiState.lastTouchAt)) + ")");
+                            + touchText(since(com.workdeck.app.UiState.lastTouchAt)) + "); "
+                            + SignInState.describe(cookies().getCookie(SignInState.SIGN_IN_URL))
+                            + (signedInAt > 0 ? "; last signed in " + SignInState.ago(System.currentTimeMillis() - signedInAt) + " ago" : "")
+                            + (noNet != null ? "; network: " + noNet : ""));
                 } else if (UrlRouter.siteFor(url) == site && mLoginLogged != null) {
                     // The site's address after a sign-in page: signed in - if it stays (a site
                     // that isn't signed in opens for a moment, then goes to the sign-in page).
@@ -1433,7 +1472,10 @@ public final class BrowserTab {
                             if (view != mWebView || mWebView == null || seq != mLoadSeq || mLoginLogged == null) return;
                             if (UrlRouter.siteFor(mWebView.getUrl()) != site) return;
                             mLoginLogged = null;
-                            com.workdeck.app.EventLog.add(mApp, key + ": signed in, " + siteName() + " is open");
+                            mPrefs.raw().edit().putLong("signed_in_at_" + key, System.currentTimeMillis()).apply();
+                            cookies().flush(); // the new sign-in onto storage now, not in 30 s
+                            com.workdeck.app.EventLog.add(mApp, key + ": signed in, " + siteName() + " is open; "
+                                    + SignInState.describe(cookies().getCookie(SignInState.SIGN_IN_URL)));
                         }
                     }, 25000);
                 }

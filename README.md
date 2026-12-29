@@ -18,7 +18,17 @@ WorkDeck is a small Android app (≈160 KB) that runs **Microsoft Teams** and **
 
 ---
 
-## Single-app editions: OMC Teams, OMC Outlook, CRAFTWW Teams, CRAFTWW Outlook (1.0.3)
+## Single-app editions: OMC Teams, OMC Outlook, CRAFTWW Teams, CRAFTWW Outlook (1.0.4)
+**1.0.4 (all four): asked to sign in again and again.**
+* **The cause in the app:** when a page failed with Android's generic *net::ERR_FAILED*, the app took that for the site's broken background helper (its service worker - the 1.0.1 problem) and "repaired" the site: it **deleted the site's stored data** (its IndexedDB - where Microsoft's sign-in library keeps its keys and Teams and Outlook their session) and, if the page failed again, turned the helper off for good. But the same error also comes when the phone simply has **no network for the app**, which is normal in the background: Doze, battery saver and Data Saver cut apps off, Wi-Fi hands over to mobile data. And the app reloads its pages in the background (every 12 hours, and after Android restarts them). A reload at night without network could so wipe the sign-in. Now:
+  * the repair never touches a site's stored data or cookies - it only removes the broken service worker and its caches;
+  * a page that fails while the phone has no usable network is not "repaired" at all: it is loaded again by itself when the network is back - also when Doze or battery saver lets the app back onto the network;
+  * the 12-hour background reload waits for working internet;
+  * the last repair step (service workers off for the site) lasts a day instead of for good;
+  * a completed sign-in is written to storage at once (not up to 30 s later).
+* **The activity log now tells why a sign-in page appeared** (hold **Reload** in the **Aa** panel to share it): each *sign-in page shown* line says what was left of the Microsoft sign-in - *kept signed in* (then the request came from Microsoft or the company's rules, such as "sign in again every N hours", which no app can or should get around), *a browser session only*, or *no Microsoft session cookie* - how long after the last sign-in it came, and whether the network was down. Reloads the app does by itself are noted too. Cookie names only, never their values.
+* Tip: when Microsoft asks **"Stay signed in?"**, tap **Yes** - that is Microsoft's own switch for staying signed in on this phone.
+
 **1.0.3 (Teams):**
 * **Bluetooth calls: the other person heard the voice breaking up.** On phones the browser engine switches the headset to its call profile right as it opens the microphone; Android records from the headset only if that link is already up when the microphone starts - otherwise it can record the phone's own microphone (in a pocket, on the table) while the sound plays in the headset. Now:
   * the microphone waits (at most 4 s - the link can take over 2 s while the ringtone still plays in the headset) until the headset's call link is up, then opens - so the headset's microphone is the one recorded;
