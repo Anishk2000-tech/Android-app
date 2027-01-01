@@ -368,9 +368,17 @@ async function storedMarker(p, write) {
 // net::ERR_FAILED while the phone has no network - what Doze, battery saver or no signal
 // do to an app in the background (through Teams' service worker the failure is the generic
 // ERR_FAILED): nothing is repaired or removed, and the page is loaded again by itself once
-// the network is back. (Before 1.0.4 this went through the repair steps below - which also
-// deleted Teams' stored data - and turned its service worker off for good.)
+// the network is back and has settled. (Before 1.0.4 this went through the repair steps -
+// which also deleted Teams' stored data - and turned its service worker off for good; 1.0.4
+// still repaired while a network that had just come back was settling, and its last step
+// turned Teams' service worker off, so the new Teams said "browser not supported".)
 async function offlineFailure(p) {
+  const pid = sh(`adb shell pidof ${APPS.omcTeams.pkg}`).trim().split(/\s+/)[0];
+  // OMC Teams' own log lines only (WorkDeck runs alongside with the same log tags).
+  const mine = (tags) => sh(`adb logcat -d -v time -s ${tags}`).split('\n')
+    .filter((l) => pid && new RegExp('\\(\\s*' + pid + '\\)').test(l));
+  const events = () => mine('WorkDeck/Events').map((l) => l.replace(/^.*WorkDeck\/Events\(\s*\d+\): /, ''));
+  const tab = () => mine('WorkDeck/Tab').join('\n');
   sh('adb logcat -c');
   const radios = (on) => {
     sh(`adb shell cmd connectivity airplane-mode ${on ? 'disable' : 'enable'}`);
@@ -386,40 +394,33 @@ async function offlineFailure(p) {
     else p.send('Fetch.continueRequest', { requestId: e.requestId });
   });
   await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
-  const events = () => sh('adb logcat -d -s WorkDeck/Events').split('\n').filter((l) => /WorkDeck\/Events/.test(l))
-    .map((l) => l.replace(/^.*WorkDeck\/Events: /, ''));
   const noted = await waitFor(() => events().some((l) => /while the phone had no network/.test(l)), 25000);
   await sleep(8000); // time for any (wrong) repair step to show up
-  const tabLog = sh('adb logcat -d -s WorkDeck/Tab');
   const ev = events();
   check('Teams page fails (net::ERR_FAILED) while the phone has no network: nothing is repaired or removed',
-    noted && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tabLog) && !/service workers off/.test(tabLog)
+    noted && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tab()) && !/service workers off/.test(tab())
       && !ev.some((l) => /\(attempt \d\)/.test(l)),
     ev.slice(-4).join(' | ') + ' || network: ' + sh('adb shell dumpsys connectivity').split('\n').filter((l) => /Active default network/.test(l)).join(' '));
   // The network comes back - and Teams' page still fails for a few seconds, as while a
-  // network settles (after a restart, Wi-Fi to mobile data): no repair either (1.0.4
-  // repaired here, and its last step turned Teams' service worker off - then Teams says
-  // "Your browser version isn't supported").
-  sh('adb logcat -c');
+  // network settles (after a restart, Wi-Fi to mobile data): no repair either.
   radios(true);
-  // (Within the settling time: a settled network that keeps failing is repaired, rightly.)
   const settling = await waitFor(() => events().some((l) => /while the network was still connecting/.test(l)), 25000);
   failing = false;
-  const back = await waitFor(() => /page finished https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 90000);
-  const ev2 = events();
-  const tabLog2 = sh('adb logcat -d -s WorkDeck/Tab');
+  const ev2 = events(); // still within the settling time (30 s after the last network change)
   check('...right after the network is back, failures are the network settling: no repair either',
-    settling && !ev2.some((l) => /\(attempt \d\)/.test(l)) && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tabLog2),
+    settling && !ev2.some((l) => /\(attempt \d\)/.test(l)) && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tab()),
     ev2.slice(-4).join(' | '));
-  check('...and Teams is loaded again by itself once the network has settled', back,
-    tabLog2.split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-6).join(' / '));
+  // Once it has settled, the app loads the page again by itself. (Whether the emulator's
+  // network works by then is up to the emulator - its Wi-Fi often has no internet for a
+  // while after airplane mode.)
+  const reloads = () => (tab().match(/loading again https:\/\/teams\.microsoft\.com/g) || []).length;
+  const before = reloads();
+  const retried = await waitFor(() => reloads() > before, 60000);
   await p.send('Fetch.disable');
-  // What the app saw, in order (its own process only) - for the log.
-  const pid = sh(`adb shell pidof ${APPS.omcTeams.pkg}`).trim().split(/\s+/)[0];
-  const timeline = sh('adb logcat -d -v time -s WorkDeck/Net WorkDeck/Tab WorkDeck/Events').split('\n')
-    .filter((l) => pid && new RegExp('\\(\\s*' + pid + '\\)').test(l) && /a1\|teams|network/.test(l)).slice(-30);
+  const timeline = mine('WorkDeck/Net WorkDeck/Tab WorkDeck/Events').filter((l) => /a1\|teams|network/.test(l)).slice(-24);
+  check('...and Teams is loaded again by itself once the network has settled', retried,
+    timeline.slice(-6).map((l) => l.slice(6, 120)).join(' / '));
   console.log('  NOTE: OMC Teams after the network came back:\n    ' + timeline.map((l) => l.slice(6, 200)).join('\n    '));
-  await sleep(10000);
 }
 
 // Teams' page failing with net::ERR_FAILED (seen right after a fresh sign-in) with the
@@ -592,10 +593,6 @@ async function signOut(key, p) {
     await links('omcTeams', p);
     await selfHeal(p);
     await siblingLink(p);
-    // Last for Teams: the emulator's network keeps changing for a while after airplane mode.
-    sh(`adb shell am start -W -n ${APPS.omcTeams.pkg}/${MAIN}`);
-    await sleep(4000);
-    await offlineFailure(p);
     p.close();
   }
 
@@ -622,6 +619,18 @@ async function signOut(key, p) {
 
   const running = Object.values(APPS).filter((a) => sh(`adb shell pidof ${a.pkg}`).trim()).length;
   check('all four apps run side by side (and next to WorkDeck)', running === 4 && !!sh('adb shell pidof com.workdeck.app').trim(), running);
+
+  // Last of all - the emulator's network keeps changing for a while after airplane mode,
+  // and nothing after this needs it: OMC Teams without network.
+  sh(`adb shell am start -W -n ${APPS.omcTeams.pkg}/${MAIN}`);
+  await sleep(4000);
+  p = await page(APPS.omcTeams.pkg, /^https:\/\//, 30000);
+  if (p) {
+    await offlineFailure(p);
+    p.close();
+  } else {
+    check('OMC Teams page reachable for the no-network test', false);
+  }
   console.log(failures ? `\n${failures} single-app check(s) FAILED` : '\nall single-app checks passed');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.log('solo-test crashed: ' + (e && e.stack || e)); process.exit(1); });

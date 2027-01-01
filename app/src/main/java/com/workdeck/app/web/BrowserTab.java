@@ -1515,6 +1515,8 @@ public final class BrowserTab {
                         public void run() {
                             if (view != mWebView || mWebView == null || seq != mLoadSeq || mLoginLogged == null) return;
                             if (UrlRouter.siteFor(mWebView.getUrl()) != site) return;
+                            // The site's address with the engine's error page is no sign-in.
+                            if (mError != null || ERROR_TITLE.matcher(String.valueOf(mWebView.getTitle())).find()) return;
                             mLoginLogged = null;
                             mPrefs.raw().edit().putLong("signed_in_at_" + key, System.currentTimeMillis()).apply();
                             cookies().flush(); // the new sign-in onto storage now, not in 30 s
