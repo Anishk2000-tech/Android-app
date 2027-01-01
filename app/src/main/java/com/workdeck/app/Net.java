@@ -20,10 +20,31 @@ public final class Net {
 
     /** When the network last (re)connected or changed (SystemClock.elapsedRealtime; 0: not seen). */
     private static volatile long sChangedAt;
+    /** The network as last seen here: its state for this app and which network it is. */
+    private static volatile String sLastSeen;
 
     /** The network connected, changed, got working internet, or the app got back onto it. */
-    public static void noteChange() {
+    public static void noteChange(String why) {
         sChangedAt = android.os.SystemClock.elapsedRealtime();
+        android.util.Log.i("WorkDeck/Net", "network changed (" + why + ")");
+    }
+
+    /**
+     * Notes a change of the network the app sees - also when Android's callback about it
+     * hasn't arrived yet (it comes a little later than the answer to "which network now?").
+     */
+    @SuppressWarnings("deprecation")
+    private static void observe(ConnectivityManager cm, NetworkInfo ni) {
+        String sig;
+        try {
+            Network n = cm.getActiveNetwork();
+            sig = (ni == null ? "none" : ni.getDetailedState().name()) + "/" + (n == null ? "-" : n.toString());
+        } catch (Throwable t) {
+            return;
+        }
+        String last = sLastSeen;
+        sLastSeen = sig;
+        if (last != null && !last.equals(sig)) noteChange(sig + ", was " + last);
     }
 
     /** How long the network that (re)connected moments ago still needs to settle (0: settled). */
@@ -50,6 +71,7 @@ public final class Net {
             // Filtered for this app: BLOCKED / not connected while Doze, battery saver,
             // Data Saver or a background restriction keeps the app off the network.
             NetworkInfo ni = cm.getActiveNetworkInfo();
+            observe(cm, ni);
             if (ni == null) return "no network";
             if (ni.getDetailedState() == NetworkInfo.DetailedState.BLOCKED) {
                 return "no network for apps in the background (battery saver, Doze or Data Saver)";

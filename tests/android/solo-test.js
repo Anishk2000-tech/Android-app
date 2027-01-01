@@ -414,8 +414,12 @@ async function offlineFailure(p) {
   check('...and Teams is loaded again by itself once the network has settled', back,
     tabLog2.split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-6).join(' / '));
   await p.send('Fetch.disable');
-  // Past the network's settling time (the repair test below needs a settled network).
-  await sleep(35000);
+  // What the app saw, in order (its own process only) - for the log.
+  const pid = sh(`adb shell pidof ${APPS.omcTeams.pkg}`).trim().split(/\s+/)[0];
+  const timeline = sh('adb logcat -d -v time -s WorkDeck/Net WorkDeck/Tab WorkDeck/Events').split('\n')
+    .filter((l) => pid && new RegExp('\\(\\s*' + pid + '\\)').test(l) && /a1\|teams|network/.test(l)).slice(-30);
+  console.log('  NOTE: OMC Teams after the network came back:\n    ' + timeline.map((l) => l.slice(6, 200)).join('\n    '));
+  await sleep(10000);
 }
 
 // Teams' page failing with net::ERR_FAILED (seen right after a fresh sign-in) with the
@@ -586,9 +590,12 @@ async function signOut(key, p) {
     await calls('omcTeams', p);
     await messagesAndReceipts('omcTeams', p);
     await links('omcTeams', p);
-    await offlineFailure(p);
     await selfHeal(p);
     await siblingLink(p);
+    // Last for Teams: the emulator's network keeps changing for a while after airplane mode.
+    sh(`adb shell am start -W -n ${APPS.omcTeams.pkg}/${MAIN}`);
+    await sleep(4000);
+    await offlineFailure(p);
     p.close();
   }
 
