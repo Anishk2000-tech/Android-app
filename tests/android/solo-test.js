@@ -379,6 +379,8 @@ async function offlineFailure(p) {
     .filter((l) => pid && new RegExp('\\(\\s*' + pid + '\\)').test(l));
   const events = () => mine('WorkDeck/Events').map((l) => l.replace(/^.*WorkDeck\/Events\(\s*\d+\): /, ''));
   const tab = () => mine('WorkDeck/Tab').join('\n');
+  await p.send('Network.enable');
+  await p.send('Network.setBypassServiceWorker', { bypass: true }); // see selfHeal
   sh('adb logcat -c');
   const radios = (on) => {
     sh(`adb shell cmd connectivity airplane-mode ${on ? 'disable' : 'enable'}`);
@@ -429,6 +431,11 @@ async function offlineFailure(p) {
 // loads again, and only then shows its own error screen with Retry - which works once the
 // page loads again.
 async function selfHeal(p) {
+  // The emulators' engines (Chrome 91/113/124) are too old for today's Teams service worker:
+  // it fails every page it serves there (on current engines it works). These checks are
+  // about what the app does, so the test's own requests skip Teams' worker.
+  await p.send('Network.enable');
+  await p.send('Network.setBypassServiceWorker', { bypass: true });
   const wrote = await storedMarker(p, true);
   // Back on Teams' own page first: for a page that fails to load, newer engines report the
   // last page that did load - the repair reloads that one.
@@ -490,6 +497,7 @@ async function selfHeal(p) {
     /idb:kept ls:kept/.test(wrote) && /idb:kept ls:kept/.test(kept), 'before: ' + wrote + ' / after: ' + kept);
   await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
   await sleep(4000);
+  await p.send('Network.setBypassServiceWorker', { bypass: false });
 }
 
 async function siblingLink(p) {
@@ -624,7 +632,11 @@ async function signOut(key, p) {
   // and nothing after this needs it: OMC Teams without network.
   sh(`adb shell am start -W -n ${APPS.omcTeams.pkg}/${MAIN}`);
   await sleep(4000);
-  p = await page(APPS.omcTeams.pkg, /^https:\/\//, 30000);
+  p = await page(APPS.omcTeams.pkg, /^https:\/\//, 20000);
+  if (!p) {
+    const raw = (await pagesOf(APPS.omcTeams.pkg))[0];
+    if (raw) p = await connect(raw.webSocketDebuggerUrl).catch(() => null);
+  }
   if (p) {
     await offlineFailure(p);
     p.close();
