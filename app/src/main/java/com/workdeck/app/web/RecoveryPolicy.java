@@ -12,7 +12,7 @@ public final class RecoveryPolicy {
      * mode, Wi-Fi to mobile data - pages may still fail while it settles. Such failures say
      * nothing about the site: no repair then, the page is loaded again once it has settled.
      */
-    public static final long SETTLE_MS = 20000;
+    public static final long SETTLE_MS = 30000;
 
     /** Time left until the network that changed at {@code changedAt} has settled (0: settled). */
     public static long settlingLeft(long now, long changedAt) {

@@ -176,8 +176,9 @@ public final class LogicTest {
         // Repairs: not while the network settles; Teams' "unsupported" with a current engine.
         {
             eq(RecoveryPolicy.settlingLeft(100000, 0), 0L, "network change never seen: settled");
-            eq(RecoveryPolicy.settlingLeft(100000, 95000), 15000L, "5 s after the network came back: 15 s to go");
-            eq(RecoveryPolicy.settlingLeft(100000, 80000), 0L, "20 s after: settled");
+            eq(RecoveryPolicy.settlingLeft(100000, 95000), 25000L, "5 s after the network came back: 25 s to go");
+            eq(RecoveryPolicy.settlingLeft(100000, 75000), 5000L, "25 s after: 5 s to go");
+            eq(RecoveryPolicy.settlingLeft(100000, 70000), 0L, "30 s after: settled");
             eq(RecoveryPolicy.settlingLeft(100000, 10000), 0L, "long ago: settled");
             eq(RecoveryPolicy.onUnsupported(159, Long.MAX_VALUE), RecoveryPolicy.Unsupported.RELOAD,
                     "Chrome 159 (current) and Teams says unsupported: start Teams afresh, don't blame the WebView");

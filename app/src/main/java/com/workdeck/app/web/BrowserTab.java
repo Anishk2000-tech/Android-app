@@ -1011,7 +1011,7 @@ public final class BrowserTab {
         String noNet = com.workdeck.app.Net.problem(mApp, !com.workdeck.app.UiState.isLookingAt(key));
         if (noNet != null) {
             long t = SystemClock.elapsedRealtime();
-            if (t - mOfflineLoggedAt > 10L * 60 * 1000) {
+            if (t - mOfflineLoggedAt > 60000) {
                 mOfflineLoggedAt = t;
                 com.workdeck.app.EventLog.add(mApp, key + ": " + desc + " loading " + shortUrl(url) + " while the phone had "
                         + noNet + " - nothing changed; loading it again when the network is back");
@@ -1024,7 +1024,7 @@ public final class BrowserTab {
         final long settling = com.workdeck.app.Net.settlingMs();
         if (settling > 0) {
             long t = SystemClock.elapsedRealtime();
-            if (t - mSettleLoggedAt > 10L * 60 * 1000) {
+            if (t - mSettleLoggedAt > 60000) {
                 mSettleLoggedAt = t;
                 com.workdeck.app.EventLog.add(mApp, key + ": " + desc + " loading " + shortUrl(url)
                         + " while the network was still connecting - nothing changed; loading it again in a moment");

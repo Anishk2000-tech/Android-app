@@ -402,7 +402,8 @@ async function offlineFailure(p) {
   // "Your browser version isn't supported").
   sh('adb logcat -c');
   radios(true);
-  const settling = await waitFor(() => events().some((l) => /while the network was still connecting/.test(l)), 60000);
+  // (Within the settling time: a settled network that keeps failing is repaired, rightly.)
+  const settling = await waitFor(() => events().some((l) => /while the network was still connecting/.test(l)), 25000);
   failing = false;
   const back = await waitFor(() => /page finished https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 90000);
   const ev2 = events();
@@ -414,7 +415,7 @@ async function offlineFailure(p) {
     tabLog2.split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-6).join(' / '));
   await p.send('Fetch.disable');
   // Past the network's settling time (the repair test below needs a settled network).
-  await sleep(25000);
+  await sleep(35000);
 }
 
 // Teams' page failing with net::ERR_FAILED (seen right after a fresh sign-in) with the
@@ -427,9 +428,10 @@ async function selfHeal(p) {
   // Back on Teams' own page first: for a page that fails to load, newer engines report the
   // last page that did load - the repair reloads that one.
   await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 30; i++) {
     await sleep(1000);
-    if (!/wd-ci-store/.test(String(await p.eval('location.href', 3000)))) break;
+    const at = String(await p.eval('location.href + "|" + document.readyState', 3000));
+    if (/^https:\/\/(teams\.microsoft\.com\/v2|login\.)[^|]*\|complete$/.test(at)) break;
   }
   await sleep(3000);
   sh('adb logcat -c');
