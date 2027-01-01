@@ -2,6 +2,7 @@ import com.workdeck.app.Site;
 import com.workdeck.app.call.CallManager;
 import com.workdeck.app.call.RoutePolicy;
 import com.workdeck.app.notify.CallHeuristics;
+import com.workdeck.app.web.RecoveryPolicy;
 import com.workdeck.app.web.SignInState;
 import com.workdeck.app.web.UrlRouter;
 
@@ -171,6 +172,25 @@ public final class LogicTest {
         check(!UrlRouter.isReadReceipt("POST", "https://teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/x/messages"),
                 "sending a message is not a read receipt");
         check(!UrlRouter.isReadReceipt("PUT", "https://example.com/consumptionhorizon"), "another site's request is its own business");
+
+        // Repairs: not while the network settles; Teams' "unsupported" with a current engine.
+        {
+            eq(RecoveryPolicy.settlingLeft(100000, 0), 0L, "network change never seen: settled");
+            eq(RecoveryPolicy.settlingLeft(100000, 95000), 15000L, "5 s after the network came back: 15 s to go");
+            eq(RecoveryPolicy.settlingLeft(100000, 80000), 0L, "20 s after: settled");
+            eq(RecoveryPolicy.settlingLeft(100000, 10000), 0L, "long ago: settled");
+            eq(RecoveryPolicy.onUnsupported(159, Long.MAX_VALUE), RecoveryPolicy.Unsupported.RELOAD,
+                    "Chrome 159 (current) and Teams says unsupported: start Teams afresh, don't blame the WebView");
+            eq(RecoveryPolicy.onUnsupported(159, 60000), RecoveryPolicy.Unsupported.NOTHING,
+                    "started afresh a minute ago: no reload loop");
+            eq(RecoveryPolicy.onUnsupported(159, 11 * 60000L), RecoveryPolicy.Unsupported.RELOAD, "11 min later: once more");
+            eq(RecoveryPolicy.onUnsupported(140, Long.MAX_VALUE), RecoveryPolicy.Unsupported.RELOAD, "Chrome 140 counts as current");
+            eq(RecoveryPolicy.onUnsupported(91, Long.MAX_VALUE), RecoveryPolicy.Unsupported.UPDATE_WEBVIEW,
+                    "Chrome 91 (2021): really old - suggest a WebView update");
+            eq(RecoveryPolicy.onUnsupported(139, 0), RecoveryPolicy.Unsupported.UPDATE_WEBVIEW, "Chrome 139: old");
+            eq(RecoveryPolicy.onUnsupported(0, Long.MAX_VALUE), RecoveryPolicy.Unsupported.RELOAD,
+                    "version unknown: never blame the WebView");
+        }
 
         // What Microsoft's sign-in cookies say (names only), for the activity log.
         {

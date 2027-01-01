@@ -58,11 +58,6 @@ final class SwShim {
         sRemoveOnce.add(profile + "|" + host);
     }
 
-    /** Keep the site's service workers off in this profile for {@code forMs} (each one removes itself). */
-    static void keepOff(Context c, String profile, String host, long forMs) {
-        Prefs.get(c).raw().edit().putLong("sw_kill_until_" + profile + "|" + host, System.currentTimeMillis() + forMs).apply();
-    }
-
     private static WebResourceResponse remover(String host) {
         Log.w(TAG, "replaced " + host + "'s service worker with one that removes it and its caches");
         Map<String, String> headers = new HashMap<>();
@@ -94,9 +89,7 @@ final class SwShim {
             String url = req.getUrl().toString();
             String host = UrlRouter.host(url);
             String k = profile + "|" + host;
-            if (sRemoveOnce.remove(k) || Prefs.get(c).raw().getLong("sw_kill_until_" + k, 0) > System.currentTimeMillis()) {
-                return remover(host);
-            }
+            if (sRemoveOnce.remove(k)) return remover(host);
             if (!UrlRouter.isInjectable(url) || !Prefs.get(c).swShim()) return null;
             return fetchWithShim(c, url, req.getRequestHeaders(), cookies);
         } catch (Throwable t) {

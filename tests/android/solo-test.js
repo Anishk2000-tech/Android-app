@@ -396,16 +396,25 @@ async function offlineFailure(p) {
     noted && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tabLog) && !/service workers off/.test(tabLog)
       && !ev.some((l) => /\(attempt \d\)/.test(l)),
     ev.slice(-4).join(' | ') + ' || network: ' + sh('adb shell dumpsys connectivity').split('\n').filter((l) => /Active default network/.test(l)).join(' '));
-  failing = false;
+  // The network comes back - and Teams' page still fails for a few seconds, as while a
+  // network settles (after a restart, Wi-Fi to mobile data): no repair either (1.0.4
+  // repaired here, and its last step turned Teams' service worker off - then Teams says
+  // "Your browser version isn't supported").
   sh('adb logcat -c');
   radios(true);
-  const back = await waitFor(() => /page (started|finished) https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 90000);
-  check('...and Teams is loaded again by itself once the network is back', back,
-    sh('adb logcat -d -s WorkDeck/Tab').split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-6).join(' / '));
+  const settling = await waitFor(() => events().some((l) => /while the network was still connecting/.test(l)), 60000);
+  failing = false;
+  const back = await waitFor(() => /page finished https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 90000);
+  const ev2 = events();
+  const tabLog2 = sh('adb logcat -d -s WorkDeck/Tab');
+  check('...right after the network is back, failures are the network settling: no repair either',
+    settling && !ev2.some((l) => /\(attempt \d\)/.test(l)) && !/removed https:\/\/teams\.microsoft\.com's service worker/.test(tabLog2),
+    ev2.slice(-4).join(' | '));
+  check('...and Teams is loaded again by itself once the network has settled', back,
+    tabLog2.split('\n').filter((l) => /a1\|teams/.test(l)).map((l) => l.replace(/^.*WorkDeck\/Tab: a1\|teams: /, '').slice(0, 90)).slice(-6).join(' / '));
   await p.send('Fetch.disable');
-  // The network fully back (the next steps load Teams' page for real).
-  await waitFor(() => /page finished https:\/\/teams\.microsoft\.com/.test(sh('adb logcat -d -s WorkDeck/Tab')), 30000);
-  await sleep(4000);
+  // Past the network's settling time (the repair test below needs a settled network).
+  await sleep(25000);
 }
 
 // Teams' page failing with net::ERR_FAILED (seen right after a fresh sign-in) with the
@@ -434,16 +443,17 @@ async function selfHeal(p) {
     else p.send('Fetch.continueRequest', { requestId: e.requestId });
   });
   await p.send('Page.navigate', { url: 'https://teams.microsoft.com/v2/' });
-  const healed = await waitFor(() => /removed https:\/\/teams\.microsoft\.com's service worker/.test(sh('adb logcat -d -s WorkDeck/Tab')), 20000);
+  const healed = await waitFor(() => /removed https:\/\/teams\.microsoft\.com's service worker/.test(sh('adb logcat -d -s WorkDeck/Tab')), 40000);
   const log = sh('adb logcat -d -s WorkDeck/Tab');
   check('Teams page fails (net::ERR_FAILED): the app reloads, then removes Teams\' service worker by itself',
-    /ERR_FAILED loading https:\/\/teams\.microsoft\.com\/v2\/ \(attempt 1\)/.test(log) && healed,
+    /ERR_FAILED loading https:\/\/teams\.microsoft\.com\/v2\/ \(attempt \d\)/.test(log) && healed,
     log.split('\n').filter((l) => /attempt|removed|page (started|finished|check)|error page/.test(l))
       .map((l) => l.replace(/^.*WorkDeck\/Tab: /, '')).slice(0, 14).join(' | ')
       + ' || page: ' + JSON.stringify(await p.eval('location.href + " / " + document.title', 4000))
       + ' || test: ' + documents.join(', '));
-  const swOff = await waitFor(() => /service workers off for this site/.test(sh('adb logcat -d -s WorkDeck/Tab')), 20000);
-  check('failing again: the app turns Teams\' service worker off (for a day) and loads Teams again', swOff);
+  const stillFailing = await waitFor(() => /\(attempt 3\)/.test(sh('adb logcat -d -s WorkDeck/Tab')), 30000);
+  check('failing again: loaded once more - and Teams\' service worker is never turned off (the new Teams says "browser not supported" without one)',
+    stillFailing && !/service workers off/.test(sh('adb logcat -d -s WorkDeck/Tab')));
   const sw = sh('adb logcat -d -s WorkDeck/SwShim').split('\n').filter((l) => /replaced/.test(l));
   console.log('  NOTE: Teams\' service worker replaced by the remover ' + sw.length + ' time(s)');
   await waitFor(() => /Can.t load this page/.test(texts('omcTeams-erroring')), 25000);

@@ -254,18 +254,9 @@
     });
   }
 
-  // ------------------------------------------------------------------ service workers off
-  // WorkDeck turned service workers off for this site because its worker kept failing to
-  // serve the page (net::ERR_FAILED). Registration fails as in a private window; sites
-  // work without one.
-  if (CFG.blockServiceWorker && navigator.serviceWorker) {
-    try {
-      var swProto = Object.getPrototypeOf(navigator.serviceWorker);
-      hidden(swProto, 'register', function () {
-        return Promise.reject(new DOMException('Service workers are turned off for this site', 'SecurityError'));
-      });
-    } catch (e) {}
-  }
+  // (Service workers are never turned off: the new Teams doesn't run without one - it shows
+  // "Your browser version isn't supported", as in a private window. 1.0.1-1.0.4 did that
+  // as a last repair step.)
 
   // ------------------------------------------------------------------ identity
   function installUAData(low, high) {

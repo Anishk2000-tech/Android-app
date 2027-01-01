@@ -18,6 +18,19 @@ import android.net.NetworkInfo;
 public final class Net {
     private Net() {}
 
+    /** When the network last (re)connected or changed (SystemClock.elapsedRealtime; 0: not seen). */
+    private static volatile long sChangedAt;
+
+    /** The network connected, changed, got working internet, or the app got back onto it. */
+    public static void noteChange() {
+        sChangedAt = android.os.SystemClock.elapsedRealtime();
+    }
+
+    /** How long the network that (re)connected moments ago still needs to settle (0: settled). */
+    public static long settlingMs() {
+        return com.workdeck.app.web.RecoveryPolicy.settlingLeft(android.os.SystemClock.elapsedRealtime(), sChangedAt);
+    }
+
     /** True when the internet can be used now (see {@link #problem}). */
     public static boolean usable(Context c, boolean strict) {
         return problem(c, strict) == null;

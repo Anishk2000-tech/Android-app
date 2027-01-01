@@ -354,21 +354,33 @@ public final class KeepAliveService extends Service implements BrowserTab.Listen
 
                 @Override
                 public void onAvailable(Network network) {
+                    com.workdeck.app.Net.noteChange();
                     retrySoon();
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    com.workdeck.app.Net.noteChange();
                 }
 
                 @Override
                 public void onCapabilitiesChanged(Network network, android.net.NetworkCapabilities nc) {
                     // The network reaches the internet now (it may join "without internet").
                     boolean v = nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-                    if (v && !mValidated) retrySoon();
+                    if (v && !mValidated) {
+                        com.workdeck.app.Net.noteChange();
+                        retrySoon();
+                    }
                     mValidated = v;
                 }
 
                 @Override
                 public void onBlockedStatusChanged(Network network, boolean blocked) {
                     // Doze / battery saver / Data Saver let the app back onto the network.
-                    if (!blocked) retrySoon();
+                    if (!blocked) {
+                        com.workdeck.app.Net.noteChange();
+                        retrySoon();
+                    }
                 }
 
                 private void retrySoon() {

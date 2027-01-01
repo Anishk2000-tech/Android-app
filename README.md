@@ -18,7 +18,15 @@ WorkDeck is a small Android app (≈160 KB) that runs **Microsoft Teams** and **
 
 ---
 
-## Single-app editions: OMC Teams, OMC Outlook, CRAFTWW Teams, CRAFTWW Outlook (1.0.4)
+## Single-app editions: OMC Teams, OMC Outlook, CRAFTWW Teams, CRAFTWW Outlook (1.0.5)
+**1.0.5 (all four; seen in Teams): "Your browser version isn't supported" after a restart or after some time.**
+* **The cause in the app:** when Teams' page failed to load several times in a row - normal right after a restart or when the phone switches networks, while the connection is still coming up - the app's repair ran through its steps, and the last one **turned Teams' service worker off** (for good up to 1.0.3, for a day in 1.0.4). The new Teams doesn't run without its service worker: it answers *"Your browser version isn't supported"*, as in a private window. The app then wrongly asked to update Android System WebView - which was up to date (Chrome 159; the Play Store offered only "Remove updates").
+* **Now:**
+  * service workers are never turned off, and whatever an earlier version turned off is switched back on when the app starts;
+  * for 20 seconds after the network (re)connects, failures count as the network settling: no repair, the page is loaded again once it has settled;
+  * if Teams still says the browser isn't supported while WebView is up to date, the app starts Teams afresh at its own address (its service worker renewed; sign-in and stored data stay), at most once every 10 minutes. The "Please update Android System WebView" message only comes when WebView really is old.
+* 1.0.5 installs over 1.0.4 (same key) and keeps the sign-in.
+
 **1.0.4 (all four): asked to sign in again and again.**
 * **The cause in the app:** when a page failed with Android's generic *net::ERR_FAILED*, the app took that for the site's broken background helper (its service worker - the 1.0.1 problem) and "repaired" the site: it **deleted the site's stored data** (its IndexedDB - where Microsoft's sign-in library keeps its keys and Teams and Outlook their session) and, if the page failed again, turned the helper off for good. But the same error also comes when the phone simply has **no network for the app**, which is normal in the background: Doze, battery saver and Data Saver cut apps off, Wi-Fi hands over to mobile data. And the app reloads its pages in the background (every 12 hours, and after Android restarts them). A reload at night without network could so wipe the sign-in. Now:
   * the repair never touches a site's stored data or cookies - it only removes the broken service worker and its caches;

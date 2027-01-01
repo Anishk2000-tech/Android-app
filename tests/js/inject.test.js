@@ -1168,11 +1168,11 @@ test('IntersectionObserver keeps working normally while the user looks (incl. su
   await ctx2.close();
 });
 
-test('service workers can be turned off for a site (its worker kept breaking the page)', async (b, base) => {
-  const off = await newPage(b, base, { blockServiceWorker: true }, '/sw.html');
-  const r1 = await off.page.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => 'registered', (e) => 'refused:' + e.name));
-  await off.ctx.close();
-  assert.strictEqual(r1, 'refused:SecurityError', 'turned off: registration refused like in a private window');
+test('service workers are never refused (the new Teams says "browser not supported" without one), not even by an old setting', async (b, base) => {
+  const old = await newPage(b, base, { blockServiceWorker: true }, '/sw.html');
+  const r1 = await old.page.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => 'registered', (e) => 'refused:' + e.name));
+  await old.ctx.close();
+  assert.strictEqual(r1, 'registered', 'the old "service workers off" setting (1.0.1-1.0.4) has no effect any more');
   const on = await newPage(b, base, {}, '/sw.html');
   const r2 = await on.page.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => 'registered', (e) => 'refused:' + e.name));
   await on.ctx.close();

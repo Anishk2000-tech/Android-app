@@ -311,7 +311,6 @@ public final class BrowserTab {
             mScript.remove();
             mScript = null;
         }
-        mScriptSwOff = serviceWorkerOff();
         mScript = WebViewSupport.addDocumentStartScript(mWebView, buildScript(),
                 UrlRouter.injectionOriginRules());
         mDocStartSupported = mScript != null;
@@ -326,7 +325,6 @@ public final class BrowserTab {
             cfg.put("site", site == null ? "web" : site.key);
             cfg.put("desktop", desktopIdentity);
             cfg.put("desktopLayout", mDesktop);
-            cfg.put("blockServiceWorker", serviceWorkerOff());
             cfg.put("desktopWidth", mPrefs.desktopWidth());
             cfg.put("notifications", true);
             cfg.put("fullVersion", UserAgents.chromeFull());
@@ -702,10 +700,55 @@ public final class BrowserTab {
         }
     }
 
-    /** The site says this browser engine is too old (outdated Android System WebView). */
+    private long mUnsupportedReloadAt = -1L << 40;
+    private long mUnsupportedLoggedAt = -1L << 40;
+
+    /**
+     * The site says this browser isn't supported. With an old engine that is its age: the
+     * user is asked to update Android System WebView. With a current one it isn't - the new
+     * Teams also says so when it can't register its service worker (1.0.1-1.0.4 turned
+     * service workers off as a repair step): the site is started afresh at its own address,
+     * with its service worker renewed (its sign-in and stored data stay).
+     */
     void onBrowserUnsupported() {
-        Log.w(TAG, key + ": site reports unsupported browser (WebView " + UserAgents.chromeFull() + ")");
-        if (mHost != null) mHost.onBrowserOutdated(UserAgents.chromeMajor());
+        final String full = UserAgents.chromeFull();
+        int major = 0;
+        try {
+            major = Integer.parseInt(UserAgents.chromeMajor());
+        } catch (NumberFormatException ignored) {
+        }
+        final long now = SystemClock.elapsedRealtime();
+        RecoveryPolicy.Unsupported what = RecoveryPolicy.onUnsupported(major, now - mUnsupportedReloadAt);
+        Log.w(TAG, key + ": site reports unsupported browser (WebView " + full + ") -> " + what);
+        if (what == RecoveryPolicy.Unsupported.UPDATE_WEBVIEW) {
+            if (now - mUnsupportedLoggedAt > RecoveryPolicy.UNSUPPORTED_RELOAD_EVERY_MS) {
+                mUnsupportedLoggedAt = now;
+                com.workdeck.app.EventLog.add(mApp, key + ": the site says this browser isn't supported - Android System WebView is old (Chrome " + full + ")");
+            }
+            if (mHost != null) mHost.onBrowserOutdated(UserAgents.chromeMajor());
+            return;
+        }
+        if (what == RecoveryPolicy.Unsupported.RELOAD && web == null) {
+            mUnsupportedReloadAt = now;
+            mUnsupportedLoggedAt = now;
+            com.workdeck.app.EventLog.add(mApp, key + ": the site says this browser isn't supported, but Android System WebView is up to date (Chrome "
+                    + full + ") - starting " + siteName() + " afresh (its sign-in and stored data stay)");
+            final String home = account.homeUrl(site);
+            mMain.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (mWebView == null) return;
+                    removeServiceWorker(home);
+                    loadUrl(home);
+                }
+            });
+            return;
+        }
+        if (now - mUnsupportedLoggedAt > RecoveryPolicy.UNSUPPORTED_RELOAD_EVERY_MS) {
+            mUnsupportedLoggedAt = now;
+            com.workdeck.app.EventLog.add(mApp, key + ": the site still says this browser isn't supported after starting it afresh (Chrome "
+                    + full + ", " + shortUrl(mWebView != null ? mWebView.getUrl() : "") + ")");
+        }
     }
 
     // ------------------------------------------------------------------ attachments
@@ -779,6 +822,7 @@ public final class BrowserTab {
     private int mHealAttempts;
     private long mHealWindowStart;
     private long mOfflineLoggedAt = -1L << 40;
+    private long mSettleLoggedAt = -1L << 40;
     private long mErrorReportedAt;
     /** When the page was last loaded again (a recovery step, Reload or Retry). */
     private long mLoadAgainAt;
@@ -887,20 +931,8 @@ public final class BrowserTab {
                 });
     }
 
-    /** How long service workers stay off for a site whose worker kept breaking its page. */
-    static final long SW_OFF_MS = 24L * 60 * 60 * 1000;
-
-    /**
-     * Service workers turned off for this tab's site (its worker kept breaking the page) -
-     * for a day, then the site gets its worker back. (Before 1.0.4 / 1.4.3 this was for good,
-     * under another setting, which is no longer read.)
-     */
-    private boolean serviceWorkerOff() {
-        return web == null && mPrefs.raw().getLong("sw_off_until_" + key, 0) > System.currentTimeMillis();
-    }
-
-    /** The service-worker setting the page's script was built with. */
-    private boolean mScriptSwOff;
+    /** The page will be loaded again once the network has settled (see RecoveryPolicy). */
+    private boolean mSettleRetryPosted;
 
     /**
      * Removes the site's service worker and its caches - nothing else. The site's stored
@@ -986,6 +1018,29 @@ public final class BrowserTab {
             }
             return false;
         }
+        // The network (re)connected moments ago (after a restart, back from airplane mode,
+        // Wi-Fi to mobile data): it is still settling, and so are the site's requests. No
+        // repair - the page is loaded again once the network has settled.
+        final long settling = com.workdeck.app.Net.settlingMs();
+        if (settling > 0) {
+            long t = SystemClock.elapsedRealtime();
+            if (t - mSettleLoggedAt > 10L * 60 * 1000) {
+                mSettleLoggedAt = t;
+                com.workdeck.app.EventLog.add(mApp, key + ": " + desc + " loading " + shortUrl(url)
+                        + " while the network was still connecting - nothing changed; loading it again in a moment");
+            }
+            if (!mSettleRetryPosted) {
+                mSettleRetryPosted = true;
+                mMain.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        mSettleRetryPosted = false;
+                        if (mWebView != null && mError != null) reload();
+                    }
+                }, settling + 1500);
+            }
+            return false;
+        }
         long now = SystemClock.elapsedRealtime();
         if (now - mHealWindowStart > 120000) {
             mHealWindowStart = now;
@@ -996,26 +1051,17 @@ public final class BrowserTab {
         com.workdeck.app.EventLog.add(mApp, key + ": " + desc + " loading " + shortUrl(url) + " (attempt " + mHealAttempts + ")");
         final String target = url;
         // 1: load again. 2: remove the site's service worker (and its caches), load again
-        // (that load may still go through the old worker, it triggers its removal). 3: load
-        // again. 4: still failing: service workers off for this site for a day (notifications
-        // don't need them in WorkDeck), load again. Then WorkDeck's error screen (Retry).
-        // The site's stored data and cookies - its sign-in - are never touched.
+        // (that load may still go through the old worker, it triggers its removal; the site
+        // registers a fresh one). 3: load again. Then WorkDeck's error screen (Retry).
+        // The site's stored data and cookies - its sign-in - are never touched, and service
+        // workers are never turned off: the new Teams doesn't run without one ("Your browser
+        // version isn't supported" - 1.0.1-1.0.4 did that as a 4th step).
         if (mHealAttempts == 1 || mHealAttempts == 3) {
             loadAgainSoon(target);
             return true;
         }
         if (mHealAttempts == 2) {
             removeServiceWorker(url);
-            loadAgainSoon(target);
-            return true;
-        }
-        if (mHealAttempts == 4 && !serviceWorkerOff()) {
-            mPrefs.raw().edit().putLong("sw_off_until_" + key, System.currentTimeMillis() + SW_OFF_MS).apply();
-            SwShim.keepOff(mApp, account.profile, UrlRouter.host(url), SW_OFF_MS);
-            Log.w(TAG, key + ": service workers off for this site for a day; loading again");
-            com.workdeck.app.EventLog.add(mApp, key + ": service workers off for this site for a day; loading again");
-            removeServiceWorker(url);
-            registerScript();
             loadAgainSoon(target);
             return true;
         }
@@ -1422,8 +1468,6 @@ public final class BrowserTab {
                 if (UrlRouter.siteFor(url) == site) mLastSiteUrl = url;
                 if (!UrlRouter.isHttp(url) || UrlRouter.siteFor(url) == site) Log.i(TAG, key + ": page started " + url);
                 scheduleErrorCheck(view, url, 6000); // in case no "finished" comes
-                // Service workers were off for a day and may be used again (from the next load).
-                if (mDocStartSupported && serviceWorkerOff() != mScriptSwOff) registerScript();
             }
             CallManager.get(mApp).resetPageMic(key);
             Notifier.get(mApp).resetUnreadBaseline(key);
